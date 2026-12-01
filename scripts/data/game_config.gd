@@ -18,11 +18,11 @@ const RARE_SIZE_MIN: int = 2         # или размер 2 и выше (T12a);
 # Мутация размера
 const SIZE_STEP: float = 1.5         # SIZE_STEP^(SIZE_POW * k)
 const SIZE_POW: float = 1.8
-const SIZE_P0: float = 0.18          # начальный шанс ступени размера при lm = 1
+const SIZE_P0: float = 0.08          # начальный шанс ступени размера при lm = 1 (T65: было 0.18, доля особых находок 33 % -> 25 %)
 const SIZE_MAX: int = 20             # максимальная ступень размера (визуальный масштаб ограничен в SizeData.visual_scale)
 
-# Сила: опыт следующего уровня умножается на множитель зоны (T47: подобран моделью tools/sim_progress.py под темп мини-зон)
-const XP_ZONE_MULT: Array[float] = [3.3, 3.4, 5.9, 13.7, 28.1]
+# Сила: опыт следующего уровня умножается на множитель зоны (T64: подобран моделью tools/sim_progress.py под цели R3 «Целевой темп демо»)
+const XP_ZONE_MULT: Array[float] = [3.0, 3.81, 7.58, 16.7, 32.7]
 
 # Оффлайн
 const OFFLINE_CAP_S: int = 3600      # максимум учитываемого отсутствия, секунд

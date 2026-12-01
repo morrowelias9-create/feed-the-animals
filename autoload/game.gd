@@ -38,12 +38,22 @@ var _autosave_t: float = 0.0
 var _boost_was_active: bool = false
 var _loaded: bool = false   # до Game.start() не тикаем и не сохраняем: Save.data ещё не загружен
 var offline_pending: float = 0.0   # T21: сумма накопленного оффлайн-дохода, ожидающая получения
+var _focused: bool = true          # T66: окно игры в фокусе (нужно для активного времени метрик)
 
 # T24c: удалённые флаги (Remote Config). Значения по умолчанию из GameConfig.
 var remote_ad_interval_s: float = GameConfig.AD_INTERVAL_S
 var remote_ad_first_s: float = GameConfig.AD_FIRST_S
 var remote_boost_s: int = GameConfig.BOOST_S
+var remote_offline_rate: float = GameConfig.OFFLINE_RATE   # T66: флаг offline_rate (0.0-0.5)
+var remote_xp_mult: float = 1.0                            # T66: флаг xp_mult (0.5-2.0)
 var _zones_open: int = GameConfig.ZONES_OPEN_DEFAULT   # T62: сколько биомов открыто (флаг zones_open)
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_APPLICATION_FOCUS_OUT:
+		_focused = false
+	elif what == NOTIFICATION_APPLICATION_FOCUS_IN:
+		_focused = true
 
 
 func _process(delta: float) -> void:
@@ -51,6 +61,9 @@ func _process(delta: float) -> void:
 		# Иначе автосохранение до Save.load_all() затрёт файл дефолтами.
 		return
 	tick(delta)
+	# T66: активное время: окно в фокусе и нет окна оффлайн-дохода. На паузе рекламы _process не вызывается.
+	if _focused and offline_pending <= 0.0:
+		Metrics.add_active(Save.data, minf(delta, 1.0))
 	_autosave_t += delta
 	if _autosave_t >= GameConfig.AUTOSAVE_S:
 		_autosave_t = 0.0
@@ -68,6 +81,9 @@ func start() -> void:
 	check_pet_unlocks()
 	init_mini_zone()
 	await _load_remote_config()
+	# T66: метрики. Лес считается пройденным с начала игры.
+	Metrics.migrate(Save.data, ZoneData.count())
+	Metrics.mark_zone(Save.data, 0, ZoneData.count())
 	_loaded = true
 	_income_dirty = true
 	_calc_offline_income()   # до _touch_last_seen: иначе «время отсутствия» всегда ~0 и окно не появляется
@@ -89,17 +105,22 @@ func start() -> void:
 
 # T24c: загружает удалённые флаги (Remote Config) через Ya.get_flags().
 # Вызывается до _loaded = true, чтобы настройки были доступны сразу.
+# T66: числовые флаги проходят через RemoteFlags: мусор даёт значение по умолчанию, число вне диапазона обрезается.
 func _load_remote_config() -> void:
 	var defaults: Dictionary = {
 		"ad_interval_s": GameConfig.AD_INTERVAL_S,
 		"ad_first_s": GameConfig.AD_FIRST_S,
 		"boost_s": GameConfig.BOOST_S,
 		"zones_open": GameConfig.ZONES_OPEN_DEFAULT,
+		"offline_rate": GameConfig.OFFLINE_RATE,
+		"xp_mult": 1.0,
 	}
 	var flags: Dictionary = await Ya.get_flags(defaults)
 	remote_ad_interval_s = float(flags.get("ad_interval_s", GameConfig.AD_INTERVAL_S))
 	remote_ad_first_s = float(flags.get("ad_first_s", GameConfig.AD_FIRST_S))
-	remote_boost_s = int(flags.get("boost_s", GameConfig.BOOST_S))
+	remote_boost_s = RemoteFlags.boost_s(flags.get("boost_s", GameConfig.BOOST_S), GameConfig.BOOST_S)
+	remote_offline_rate = RemoteFlags.number(flags.get("offline_rate", GameConfig.OFFLINE_RATE), GameConfig.OFFLINE_RATE, 0.0, 0.5)
+	remote_xp_mult = RemoteFlags.number(flags.get("xp_mult", 1.0), 1.0, 0.5, 2.0)
 	# T62: число открытых биомов; мусор и пустое значение дают 5, диапазон 1…ZoneData.total().
 	_zones_open = ZoneData.sanitize_open(flags.get("zones_open", GameConfig.ZONES_OPEN_DEFAULT))
 	ZoneData.open_limit = _zones_open
@@ -120,7 +141,7 @@ func _calc_offline_income() -> void:
 	var income: float = income_per_sec()
 	if income <= 0.0:
 		return
-	var gain: float = Economy.offline_gain(away_s, income)
+	var gain: float = Economy.offline_gain(away_s, income, remote_offline_rate)
 	if gain > 0.0:
 		offline_pending = gain
 
@@ -324,6 +345,8 @@ func train_reps(bar_index: int, count: int = 1) -> float:
 		gained *= float(ShopData.TRAIN_MULT)
 	# T53: бонус активного питомца на опыт силы.
 	gained *= PetLogic.bonus_mult("xp")
+	# T66: удалённый флаг xp_mult (0.5-2.0).
+	gained *= remote_xp_mult
 	Save.data["reps"] = _i("reps") + count
 	if _apply_xp(gained):
 		Save.save_data()
@@ -422,6 +445,9 @@ func report_flight_distance(dist: float) -> void:
 	var zone: int = g / MiniZoneData.PER_ZONE
 	var index: int = g % MiniZoneData.PER_ZONE
 	var reward: float = MiniZoneData.entry_reward(income_per_sec(), zone)
+	# T66: первый вход в биом (залёт еды). Все биомы, которые еда пролетела впервые, получают отметку времени.
+	for z in range(maxi(reached, 0) / MiniZoneData.PER_ZONE + 1, zone + 1):
+		Metrics.mark_zone(Save.data, z, ZoneData.count())
 	Save.data["mini_reached"] = g
 	add_money(reward)
 	mini_zone_reached.emit(zone, index, reward)
@@ -758,6 +784,7 @@ func buy_food(tier: int) -> bool:
 	var current_max: int = _i("food_unlocked")
 	if tier > current_max:
 		Save.data["food_unlocked"] = tier
+	Metrics.add_purchase(Save.data, "food_%d" % tier)   # T66
 	food_changed.emit()
 	Save.save_data()
 	return true
@@ -795,6 +822,7 @@ func buy_bar() -> bool:
 	if not _take(float(UpgradeData.BARS[next]["price"])):
 		return false
 	Save.data["bars_owned"] = next + 1
+	Metrics.add_purchase(Save.data, "bar_%d" % next)   # T66
 	bar_changed.emit()
 	Save.save_data()
 	return true
@@ -811,6 +839,7 @@ func buy_slots() -> bool:
 	if not _take(UpgradeData.SLOT_PRICES[level]):
 		return false
 	Save.data["slots_level"] = level + 1
+	Metrics.add_purchase(Save.data, "slot_%d" % (level + 1))   # T66
 	slots_changed.emit()
 	Save.save_data()
 	return true

@@ -27,12 +27,14 @@ static func xp_needed(strength: int) -> float:
 	return 30.0 * mult * (1.0 + s / 40.0)
 
 
-## Оффлайн-доход: min(прошло, OFFLINE_CAP_S) * доход размещённых * OFFLINE_RATE.
+## Оффлайн-доход: min(прошло, OFFLINE_CAP_S) * доход размещённых * ставка.
+## rate < 0 значит «брать GameConfig.OFFLINE_RATE»; Game передаёт ставку из удалённого флага (T66).
 ## Показывать ли окно (прошло больше OFFLINE_MIN_S), решает вызывающий код.
-static func offline_gain(away_s: float, placed_income: float) -> float:
+static func offline_gain(away_s: float, placed_income: float, rate: float = -1.0) -> float:
 	if is_nan(away_s) or away_s <= 0.0 or placed_income <= 0.0:
 		return 0.0
-	return minf(away_s, float(GameConfig.OFFLINE_CAP_S)) * placed_income * GameConfig.OFFLINE_RATE
+	var r: float = GameConfig.OFFLINE_RATE if rate < 0.0 else rate
+	return minf(away_s, float(GameConfig.OFFLINE_CAP_S)) * placed_income * r
 
 
 ## Награда за полностью собранную зону индекса: INDEX_REWARD_BASE * множитель зоны.
